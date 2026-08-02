@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js — 04: Кастомные шейдеры (GLSL)</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #000; }
+    #info {
+      position: absolute; top: 12px; left: 12px;
+      color: #ccc; font: 13px/1.8 monospace;
+      max-width: 420px; pointer-events: none;
+      text-shadow: 0 1px 4px #000;
+    }
+    h3 { color: #ff8833; }
+    code { color: #88ffaa; background: rgba(0,0,0,.4); padding: 0 4px; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <div id="info">
+    <h3>04 — Кастомные шейдеры GLSL</h3>
+    <code>ShaderMaterial</code> + <code>RawShaderMaterial</code><br>
+    Vertex displacement | SDF planet | Hologram<br>
+    <small>Drag — вращать | Scroll — zoom</small>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ЧТО ТАКОЕ ШЕЙДЕР?
+    //
+    //   Шейдер — это программа на GPU на языке GLSL (GL Shading Language).
+    //   GPU выполняет её параллельно: тысячи раз одновременно.
+    //
+    //   Два типа шейдеров:
+    //   1. Vertex Shader   — запускается для КАЖДОЙ вершины
+    //      Задача: вычислить gl_Position (позицию вершины на экране)
+    //
+    //   2. Fragment Shader — запускается для КАЖДОГО ПИКСЕЛЯ (фрагмента)
+    //      Задача: вычислить gl_FragColor (цвет пикселя)
+    //
+    //   Конвейер: CPU → Vertex Shader → Rasterizer → Fragment Shader → экран
+    //
+    //   Типы переменных в GLSL:
+    //   uniform   — одно значение для всего draw call (передаём из JS)
+    //   attribute — данные на вершину (из геометрии: position, uv, normal)
+    //   varying   — передаётся из vertex → fragment шейдера (интерполируется)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x000510);
+
+    const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100);
+    camera.position.set(0, 0, 6);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ШЕЙДЕР 1: ПУЛЬСИРУЮЩИЙ ШАР (Vertex displacement)
+    //   Vertex шейдер смещает вершины по нормали (надуваем/сдуваем сферу)
+    //   Fragment шейдер рисует цветовой градиент
+    // ═══════════════════════════════════════════════════════════════════════
+
+    // Vertex Shader — GLSL код (пишем как строку в JS)
+    const pulseVert = /* glsl */ `
+      // uniform — значение из JS, одинаковое для всех вершин
+      uniform float uTime;
+      uniform float uAmplitude;
+      uniform float uFrequency;
+
+      // varying — передаём данные во fragment shader
+      // varying интерполируется между вершинами (билинейная интерполяция)
+      varying vec3 vNormal;      // нормаль вершины
+      varying vec3 vPosition;   // позиция вершины в мировом пространстве
+      varying float vDisplace;  // величина смещения (для цвета)
+
+      // GLSL встроенная функция шума (упрощённая)
+      // Используем sin/cos для псевдошума — быстро, не требует текстуры
+      float noise(vec3 p) {
+        return sin(p.x * uFrequency + uTime)
+             * sin(p.y * uFrequency + uTime * 0.8)
+             * cos(p.z * uFrequency + uTime * 1.2);
+      }
+
+      void main() {
+        vNormal   = normal;       // встроенный атрибут нормали
+        vPosition = position;     // встроенный атрибут позиции
+
+        // Смещаем вершину вдоль нормали на величину шума
+        float disp = noise(position) * uAmplitude;
+        vDisplace = disp;
+
+        // Новая позиция = исходная + смещение по нормали
+        vec3 newPosition = position + normal * disp;
+
+        // gl_Position — обязательная выходная переменная vertex shader
+        // projectionMatrix * modelViewMatrix — MVP матрица (Model-View-Projection)
+        // Переводит координаты из 3D → 2D экранные
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(newPosition, 1.0);
+      }
+    `;
+
+    // Fragment Shader
+    const pulseFrag = /* glsl */ `
+      // precision — точность вычислений (mediump = средняя, компромисс скорость/качество)
+      precision mediump float;
+
+      uniform float uTime;
+      varying vec3  vNormal;
+      varying vec3  vPosition;
+      varying float vDisplace;
+
+      void main() {
+        // Цвет зависит от нормали — эффект "world-space normal color"
+        vec3 col = 0.5 + 0.5 * vNormal; // нормаль [-1,1] → цвет [0,1]
+
+        // Смешиваем с цветом зависящим от смещения
+        vec3 hotColor  = vec3(1.0, 0.3, 0.1); // горячий — красный
+        vec3 coldColor = vec3(0.1, 0.4, 1.0); // холодный — синий
+        col = mix(coldColor, hotColor, vDisplace * 2.0 + 0.5);
+
+        // Добавляем синусоидальный пульс яркости
+        float brightness = 0.8 + 0.2 * sin(uTime * 3.0);
+        col *= brightness;
+
+        // gl_FragColor — обязательный выход: vec4(r, g, b, alpha)
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+
+    // ShaderMaterial — Three.js добавляет стандартные uniform'ы и атрибуты
+    // (projectionMatrix, modelViewMatrix, position, normal, uv) автоматически
+    const pulseMat = new THREE.ShaderMaterial({
+      vertexShader:   pulseVert,
+      fragmentShader: pulseFrag,
+      uniforms: {
+        uTime:      { value: 0 },       // текущее время
+        uAmplitude: { value: 0.3 },     // сила смещения
+        uFrequency: { value: 4.0 },     // частота волн
+      },
+    });
+
+    const sphere1 = new THREE.Mesh(
+      new THREE.SphereGeometry(1.2, 128, 128), // много сегментов для плавности
+      pulseMat
+    );
+    sphere1.position.x = -2.5;
+    scene.add(sphere1);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ШЕЙДЕР 2: ПЛАНЕТА (SDF-inspired rings + atmosphere)
+    //   Только fragment shader — рисуем "атмосферу" через fresnel эффект
+    //   Fresnel: края объекта светятся ярче (как ореол вокруг планеты)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    const planetVert = /* glsl */ `
+      varying vec3 vNormal;
+      varying vec3 vViewDir; // направление взгляда
+
+      void main() {
+        vNormal = normalize(normalMatrix * normal); // нормаль в view space
+
+        // Направление камеры для расчёта Fresnel
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mvPosition.xyz); // вектор от вершины к камере
+
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `;
+
+    const planetFrag = /* glsl */ `
+      precision mediump float;
+
+      uniform float uTime;
+      varying vec3  vNormal;
+      varying vec3  vViewDir;
+
+      // Простой хэш для шума
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+
+      // 2D Value noise
+      float noise2d(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f); // smoothstep
+        return mix(
+          mix(hash(i + vec2(0,0)), hash(i + vec2(1,0)), u.x),
+          mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        // Fresnel: dot(normal, viewDir) = 1 в центре, 0 на краю
+        float fresnel = pow(1.0 - max(dot(vNormal, vViewDir), 0.0), 3.0);
+
+        // Координаты поверхности из нормали (approximation UV)
+        vec2 uv = vNormal.xz * 0.5 + 0.5;
+
+        // Движущийся шум для "облаков"
+        float clouds = noise2d(uv * 5.0 + vec2(uTime * 0.05, 0.0));
+        clouds += 0.5 * noise2d(uv * 10.0 + vec2(uTime * 0.1, uTime * 0.05));
+        clouds /= 1.5;
+
+        // Цвет поверхности: океан + суша
+        vec3 ocean = vec3(0.05, 0.15, 0.6);
+        vec3 land  = vec3(0.2, 0.5, 0.15);
+        vec3 snow  = vec3(0.9, 0.95, 1.0);
+
+        // Высота = шум → разные биомы
+        float height = noise2d(uv * 3.0 + 7.3);
+        vec3 surface = mix(ocean, land, smoothstep(0.45, 0.55, height));
+        surface = mix(surface, snow, smoothstep(0.75, 0.85, height));
+
+        // Облака поверх
+        surface = mix(surface, vec3(1.0), clouds * 0.4);
+
+        // Атмосфера (Fresnel glow)
+        vec3 atmosphere = vec3(0.3, 0.6, 1.0) * fresnel * 2.0;
+
+        vec3 col = surface + atmosphere;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+
+    const planetMat = new THREE.ShaderMaterial({
+      vertexShader:   planetVert,
+      fragmentShader: planetFrag,
+      uniforms: { uTime: { value: 0 } },
+    });
+
+    const planet = new THREE.Mesh(new THREE.SphereGeometry(1.3, 128, 128), planetMat);
+    planet.position.x = 0;
+    scene.add(planet);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ШЕЙДЕР 3: ГОЛОГРАММА (Hologram)
+    //   Прозрачный объект с горизонтальными полосами + свечение
+    //   side: THREE.DoubleSide — рисуем обе стороны (прозрачность)
+    //   transparent: true + depthWrite: false — правильная прозрачность
+    // ═══════════════════════════════════════════════════════════════════════
+
+    const holoVert = /* glsl */ `
+      varying vec3  vPosition;
+      varying vec3  vNormal;
+      varying vec2  vUv;
+
+      void main() {
+        vPosition = position;
+        vNormal   = normal;
+        vUv       = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `;
+
+    const holoFrag = /* glsl */ `
+      precision mediump float;
+
+      uniform float uTime;
+      uniform vec3  uColor;
+
+      varying vec3  vPosition;
+      varying vec3  vNormal;
+      varying vec2  vUv;
+
+      void main() {
+        // Горизонтальные полосы: fract создаёт повторяющийся паттерн
+        float stripes = fract(vPosition.y * 8.0 - uTime * 2.0);
+        // Полоса = 0..0.05 → видимая часть (5% ширины)
+        float stripeMask = step(0.95, stripes);
+
+        // Глитч — случайное смещение строк
+        float glitch = step(0.98, fract(vPosition.y * 50.0 + uTime * 10.0));
+
+        // Контур объекта через нормаль (dot c вертикалью)
+        float edge = abs(dot(normalize(vNormal), vec3(0, 0, 1)));
+        float rim  = pow(1.0 - edge, 2.0); // яркость на краях
+
+        float alpha = (stripeMask + glitch * 0.5 + rim * 0.3) * 0.8;
+        alpha = clamp(alpha, 0.0, 1.0);
+
+        vec3 col = uColor * (0.5 + stripeMask + rim);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `;
+
+    const holoMat = new THREE.ShaderMaterial({
+      vertexShader:   holoVert,
+      fragmentShader: holoFrag,
+      uniforms: {
+        uTime:  { value: 0 },
+        uColor: { value: new THREE.Color(0x00ffbb) },
+      },
+      transparent: true,  // включить смешивание (blending)
+      depthWrite:  false,  // не писать в буфер глубины (иначе просвечивание сломается)
+      side:        THREE.DoubleSide, // рисовать обе стороны
+    });
+
+    const holoMesh = new THREE.Mesh(
+      new THREE.TorusKnotGeometry(0.9, 0.3, 200, 32),
+      holoMat
+    );
+    holoMesh.position.x = 2.8;
+    scene.add(holoMesh);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // CONTROLS + RESIZE + LOOP
+    // ═══════════════════════════════════════════════════════════════════════
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    window.addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+
+      // Обновляем uniforms — так передаём данные из CPU в GPU каждый кадр
+      pulseMat.uniforms.uTime.value   = t;
+      planetMat.uniforms.uTime.value  = t;
+      holoMat.uniforms.uTime.value    = t;
+
+      // Вращение
+      sphere1.rotation.y = t * 0.3;
+      planet.rotation.y  = t * 0.15;
+      holoMesh.rotation.y = t * 0.4;
+      holoMesh.rotation.x = t * 0.2;
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>

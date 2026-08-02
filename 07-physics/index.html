@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js — 07: Физика (Rapier WASM)</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #0a0a0f; }
+    #info {
+      position: absolute; top: 12px; left: 12px;
+      color: #ccc; font: 13px/1.8 monospace; pointer-events: none;
+    }
+    h3 { color: #ffcc44; }
+    #ui {
+      position: absolute; top: 12px; right: 12px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    button {
+      padding: 8px 14px; border: 1px solid #555;
+      background: rgba(0,0,0,.7); color: #fff;
+      font: 13px monospace; cursor: pointer; border-radius: 4px;
+    }
+    button:hover { background: rgba(255,200,0,.2); border-color: #ffcc44; }
+  </style>
+</head>
+<body>
+  <div id="info">
+    <h3>07 — Физика (Rapier2D-3D WASM)</h3>
+    Rapier — Rust физический движок, компилированный в WebAssembly<br>
+    Клик — spawn шар | Кнопки — разные формы
+  </div>
+  <div id="ui">
+    <button id="btn-sphere">🔵 Шары</button>
+    <button id="btn-box">📦 Кубики</button>
+    <button id="btn-explosion">💥 Взрыв</button>
+    <button id="btn-reset">🗑 Очистить</button>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three":     "https://unpkg.com/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // RAPIER — физический движок написанный на Rust, работает в браузере
+    // через WebAssembly (WASM). Намного быстрее cannon.js/ammo.js.
+    //
+    // Принцип:
+    //   1. Создаём физический "мир" (World) с гравитацией
+    //   2. Для каждого 3D объекта создаём RigidBody (физическое тело)
+    //   3. К RigidBody добавляем Collider (форма для столкновений)
+    //   4. Каждый кадр: world.step() → копируем позицию из физики в Three.js
+    //
+    //   Three.js НЕ занимается физикой — он только рисует!
+    //   Rapier — считает физику
+    //   Мы синхронизируем их каждый кадр
+    // ═══════════════════════════════════════════════════════════════════════
+
+    // Загружаем Rapier через dynamic import
+    let RAPIER;
+    try {
+      RAPIER = await import('https://cdn.skypack.dev/@dimforge/rapier3d-compat@0.11.2');
+      await RAPIER.init();
+    } catch(e) {
+      // Fallback — показываем симуляцию без настоящей физики
+      console.warn('Rapier не загрузился, используем простую симуляцию:', e);
+      RAPIER = null;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // THREE.JS SETUP
+    // ─────────────────────────────────────────────────────────────────────
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0a0a0f);
+    scene.fog = new THREE.Fog(0x0a0a0f, 20, 60);
+
+    const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 100);
+    camera.position.set(0, 8, 16);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    document.body.appendChild(renderer.domElement);
+
+    // Освещение
+    scene.add(new THREE.AmbientLight(0x334466, 1));
+    const dirLight = new THREE.DirectionalLight(0xffeedd, 2);
+    dirLight.position.set(8, 15, 8);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(2048, 2048);
+    dirLight.shadow.camera.near = 0.1;
+    dirLight.shadow.camera.far = 60;
+    dirLight.shadow.camera.left = dirLight.shadow.camera.bottom = -20;
+    dirLight.shadow.camera.right = dirLight.shadow.camera.top = 20;
+    scene.add(dirLight);
+
+    // ─────────────────────────────────────────────────────────────────────
+    // ФИЗИЧЕСКАЯ СЦЕНА
+    // ─────────────────────────────────────────────────────────────────────
+
+    // Инициализация физического мира
+    let world = null;
+    if (RAPIER) {
+      // Вектор гравитации: g = 9.81 вниз
+      world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    }
+
+    // Массив пар: { mesh, rigidBody } — для синхронизации
+    const bodies = [];
+
+    // ─────────────────────────────────────────────────────────────────────
+    // ЗЕМЛЯ (статическое тело — не двигается, бесконечная масса)
+    // ─────────────────────────────────────────────────────────────────────
+    const floorMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(30, 0.5, 30),
+      new THREE.MeshStandardMaterial({ color: 0x222233, roughness: 0.9 })
+    );
+    floorMesh.position.y = -0.25;
+    floorMesh.receiveShadow = true;
+    scene.add(floorMesh);
+
+    if (world) {
+      // RigidBodyDesc.fixed() — статическое тело (не двигается от сил)
+      const floorBody = world.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.25, 0)
+      );
+      // Collider = форма для столкновений (отдельно от RigidBody!)
+      // cuboid(halfWidth, halfHeight, halfDepth)
+      world.createCollider(
+        RAPIER.ColliderDesc.cuboid(15, 0.25, 15),
+        floorBody
+      );
+    }
+
+    // Стены (ограждение)
+    const wallDefs = [
+      { x: 0, y: 2, z: -10,  w: 30, h: 4, d: 0.5 },
+      { x: 0, y: 2, z:  10,  w: 30, h: 4, d: 0.5 },
+      { x: -10, y: 2, z: 0,  w: 0.5, h: 4, d: 20 },
+      { x:  10, y: 2, z: 0,  w: 0.5, h: 4, d: 20 },
+    ];
+    wallDefs.forEach(({ x, y, z, w, h, d }) => {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({ color: 0x334455, roughness: 0.8, transparent: true, opacity: 0.3 })
+      );
+      mesh.position.set(x, y, z);
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+
+      if (world) {
+        const body = world.createRigidBody(
+          RAPIER.RigidBodyDesc.fixed().setTranslation(x, y, z)
+        );
+        world.createCollider(RAPIER.ColliderDesc.cuboid(w/2, h/2, d/2), body);
+      }
+    });
+
+    // ─────────────────────────────────────────────────────────────────────
+    // ФУНКЦИИ СОЗДАНИЯ ДИНАМИЧЕСКИХ ТЕЛ
+    // ─────────────────────────────────────────────────────────────────────
+
+    const materials = [
+      new THREE.MeshStandardMaterial({ color: 0xff4444, metalness: 0.3, roughness: 0.5 }),
+      new THREE.MeshStandardMaterial({ color: 0x44aaff, metalness: 0.5, roughness: 0.3 }),
+      new THREE.MeshStandardMaterial({ color: 0x44ff88, metalness: 0.4, roughness: 0.4 }),
+      new THREE.MeshStandardMaterial({ color: 0xffaa44, metalness: 0.6, roughness: 0.2 }),
+      new THREE.MeshStandardMaterial({ color: 0xcc44ff, metalness: 0.7, roughness: 0.3 }),
+    ];
+
+    function spawnSphere(pos, radius = 0.4) {
+      const mat = materials[Math.floor(Math.random() * materials.length)];
+      const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 32), mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.position.copy(pos);
+      scene.add(mesh);
+
+      if (world) {
+        // dynamic() — динамическое тело (реагирует на силы, гравитацию)
+        const desc = RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(pos.x, pos.y, pos.z)
+          // Случайная начальная скорость
+          .setLinvel(
+            (Math.random() - 0.5) * 4,
+            Math.random() * 2,
+            (Math.random() - 0.5) * 4
+          );
+        const body = world.createRigidBody(desc);
+
+        // ball(radius) — сфера коллайдер
+        // restitution — упругость (0 = глина, 1 = абсолютно упругий)
+        // friction — трение
+        const collider = world.createCollider(
+          RAPIER.ColliderDesc.ball(radius)
+            .setRestitution(0.6)
+            .setFriction(0.5),
+          body
+        );
+
+        bodies.push({ mesh, body });
+      } else {
+        // Fallback: простая физика без Rapier
+        mesh.userData.vel = new THREE.Vector3(
+          (Math.random()-0.5)*4, Math.random()*2+2, (Math.random()-0.5)*4
+        );
+        bodies.push({ mesh, body: null });
+      }
+    }
+
+    function spawnBox(pos, size = 0.5) {
+      const mat = materials[Math.floor(Math.random() * materials.length)];
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.position.copy(pos);
+      scene.add(mesh);
+
+      if (world) {
+        const desc = RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(pos.x, pos.y, pos.z)
+          .setAngvel({ x: Math.random()*5, y: Math.random()*5, z: Math.random()*5 });
+        const body = world.createRigidBody(desc);
+        world.createCollider(
+          RAPIER.ColliderDesc.cuboid(size/2, size/2, size/2)
+            .setRestitution(0.3)
+            .setFriction(0.7),
+          body
+        );
+        bodies.push({ mesh, body });
+      } else {
+        mesh.userData.vel = new THREE.Vector3(
+          (Math.random()-0.5)*4, Math.random()*3+1, (Math.random()-0.5)*4
+        );
+        bodies.push({ mesh, body: null });
+      }
+    }
+
+    function explosion() {
+      // Применяем силу ко всем телам от центра
+      if (!world) return;
+      const center = new THREE.Vector3(0, 0, 0);
+      bodies.forEach(({ mesh, body }) => {
+        if (!body) return;
+        const pos = body.translation();
+        const dir = new THREE.Vector3(pos.x, pos.y, pos.z).sub(center).normalize();
+        const force = dir.multiplyScalar(150);
+        // applyImpulse — мгновенный импульс (сила * время ≈ мгновенное изменение скорости)
+        body.applyImpulse({ x: force.x, y: force.y + 50, z: force.z }, true);
+      });
+    }
+
+    function clearAll() {
+      bodies.forEach(({ mesh, body }) => {
+        scene.remove(mesh);
+        if (world && body) world.removeRigidBody(body);
+      });
+      bodies.length = 0;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Спавним начальные объекты
+    // ─────────────────────────────────────────────────────────────────────
+    for (let i = 0; i < 20; i++) {
+      spawnSphere(new THREE.Vector3(
+        (Math.random()-0.5)*8, 5 + Math.random()*5, (Math.random()-0.5)*8
+      ));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // UI HANDLERS
+    // ─────────────────────────────────────────────────────────────────────
+    document.getElementById('btn-sphere').addEventListener('click', () => {
+      for (let i = 0; i < 5; i++)
+        spawnSphere(new THREE.Vector3((Math.random()-0.5)*4, 8+i, (Math.random()-0.5)*4));
+    });
+    document.getElementById('btn-box').addEventListener('click', () => {
+      for (let i = 0; i < 5; i++)
+        spawnBox(new THREE.Vector3((Math.random()-0.5)*4, 8+i, (Math.random()-0.5)*4));
+    });
+    document.getElementById('btn-explosion').addEventListener('click', explosion);
+    document.getElementById('btn-reset').addEventListener('click', clearAll);
+
+    // Клик на экран → спавн шара
+    renderer.domElement.addEventListener('click', (e) => {
+      if (e.target.tagName !== 'CANVAS') return;
+      // Raycasting: переводим клик мыши в 3D луч
+      const mouse = new THREE.Vector2(
+        (e.clientX / innerWidth) * 2 - 1,
+        -(e.clientY / innerHeight) * 2 + 1
+      );
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(mouse, camera);
+      // Спавним на высоте 8 по лучу камеры
+      const pos = raycaster.ray.at(8, new THREE.Vector3());
+      pos.y = Math.max(pos.y, 5);
+      spawnSphere(pos, 0.3 + Math.random() * 0.4);
+    });
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // CONTROLS + RESIZE + LOOP
+    // ═══════════════════════════════════════════════════════════════════════
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.target.set(0, 2, 0);
+
+    window.addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+    const FIXED_STEP = 1 / 60; // физика обновляется на фиксированном шаге
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const delta = clock.getDelta();
+
+      if (world) {
+        // Шаг физического симулятора
+        // step() — обновляет все тела, обнаруживает коллизии, интегрирует скорости
+        world.step();
+
+        // Синхронизируем Three.js с физикой
+        bodies.forEach(({ mesh, body }) => {
+          if (!body) return;
+          const t = body.translation(); // позиция из физики
+          const r = body.rotation();    // кватернион поворота из физики
+
+          mesh.position.set(t.x, t.y, t.z);
+          mesh.quaternion.set(r.x, r.y, r.z, r.w);
+        });
+      } else {
+        // Простая симуляция без Rapier
+        bodies.forEach(({ mesh }) => {
+          if (!mesh.userData.vel) return;
+          mesh.userData.vel.y -= 9.81 * delta;
+          mesh.position.addScaledVector(mesh.userData.vel, delta);
+          if (mesh.position.y < 0) {
+            mesh.position.y = 0;
+            mesh.userData.vel.y *= -0.6;
+          }
+        });
+      }
+
+      // Удаляем тела упавшие слишком глубоко
+      for (let i = bodies.length - 1; i >= 0; i--) {
+        const { mesh, body } = bodies[i];
+        if (mesh.position.y < -20) {
+          scene.remove(mesh);
+          if (world && body) world.removeRigidBody(body);
+          bodies.splice(i, 1);
+        }
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>

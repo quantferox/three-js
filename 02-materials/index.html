@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js — 02: Материалы и Текстуры</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #111; }
+    #info {
+      position: absolute; top: 12px; left: 12px;
+      color: #fff; font: 13px/1.8 monospace;
+      pointer-events: none;
+      text-shadow: 0 1px 3px #000;
+    }
+    h3 { color: #88ccff; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <div id="info">
+    <h3>02 — Материалы</h3>
+    Basic | Phong | Standard | Physical | Toon | Normal | Wireframe<br>
+    <small>Drag — вращать | Scroll — zoom</small>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // SETUP
+    // ═════════════════════════════════════════════════════════════════════════
+    const scene    = new THREE.Scene();
+    scene.background = new THREE.Color(0x111122);
+
+    const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 100);
+    camera.position.set(0, 2, 9);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    // Освещение нужно для всех материалов кроме Basic
+    const ambient = new THREE.AmbientLight(0xffffff, 0.5);
+    scene.add(ambient);
+
+    const sun = new THREE.DirectionalLight(0xffffff, 2);
+    sun.position.set(5, 8, 5);
+    scene.add(sun);
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // ТЕКСТУРЫ
+    //   TextureLoader — загружает изображения и создаёт объект Texture
+    //   Texture — это изображение в памяти GPU (текселы вместо пикселей)
+    //   Используем процедурные текстуры через CanvasTexture (без внешних файлов)
+    // ═════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Создаём текстуру шахматной доски через Canvas 2D API.
+     * CanvasTexture принимает HTML <canvas> и загружает его содержимое в GPU.
+     */
+    function makeCheckerTexture(size = 256, squares = 8) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext('2d');
+
+      const sq = size / squares; // размер одной клетки
+      for (let row = 0; row < squares; row++) {
+        for (let col = 0; col < squares; col++) {
+          // чёрная/белая клетка в зависимости от чётности
+          ctx.fillStyle = (row + col) % 2 === 0 ? '#fff' : '#333';
+          ctx.fillRect(col * sq, row * sq, sq, sq);
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      // wrapS/wrapT — поведение при UV > 1: RepeatWrapping = тайлинг
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    const checkerTex = makeCheckerTexture();
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // ГЕОМЕТРИЯ — одна на всех (экономим память)
+    // ═════════════════════════════════════════════════════════════════════════
+    const geo = new THREE.SphereGeometry(0.7, 64, 64); // радиус, сегменты W, сегменты H
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // МАТЕРИАЛЫ — сравниваем все основные типы
+    // ═════════════════════════════════════════════════════════════════════════
+
+    const materials = [
+
+      // 1. MeshBasicMaterial — НЕ реагирует на свет, просто цвет/текстура
+      //    Самый дешёвый. Используют для: UI, спрайты, эффекты, wireframe
+      new THREE.MeshBasicMaterial({ color: 0xff4444, map: checkerTex }),
+
+      // 2. MeshPhongMaterial — классическая модель Фонга (не PBR)
+      //    shininess: блеск блика (specular highlight)
+      //    specular: цвет блика
+      //    Быстрее Standard, но менее реалистичен
+      new THREE.MeshPhongMaterial({
+        color:     0x44ff44,
+        shininess: 120,
+        specular:  new THREE.Color(0xffffff),
+      }),
+
+      // 3. MeshStandardMaterial — PBR материал (физически корректный)
+      //    roughness + metalness — параметры поверхности
+      //    Используется в большинстве игр и 3D приложений
+      new THREE.MeshStandardMaterial({
+        color:     0x4488ff,
+        roughness: 0.2,
+        metalness: 0.8,
+      }),
+
+      // 4. MeshPhysicalMaterial — расширение Standard с дополнительными PBR эффектами
+      //    clearcoat: лак поверх (как автомобильная краска)
+      //    transmission: прозрачность как стекло (не просто opacity!)
+      //    ior: index of refraction (коэффициент преломления, стекло ~1.5)
+      new THREE.MeshPhysicalMaterial({
+        color:          0xffaa00,
+        roughness:      0.05,
+        metalness:      0.0,
+        clearcoat:      1.0,     // 0-1: интенсивность лакового слоя
+        clearcoatRoughness: 0.1,
+        transmission:   0.8,     // 0-1: прозрачность (как стекло)
+        ior:            1.5,     // стекло = 1.5, вода = 1.33, алмаз = 2.4
+        thickness:      1.0,     // толщина объекта (влияет на рефракцию)
+      }),
+
+      // 5. MeshToonMaterial — Cel-shading / мультяшный стиль
+      //    Без плавного градиента, жёсткие ступени освещения
+      new THREE.MeshToonMaterial({ color: 0xff88cc }),
+
+      // 6. MeshNormalMaterial — визуализирует нормали (направление каждой грани)
+      //    Цвет = направление нормали в пространстве (-1..1 → 0..255 RGB)
+      //    Полезен для отладки геометрии
+      new THREE.MeshNormalMaterial(),
+
+      // 7. MeshBasicMaterial Wireframe — каркасный режим
+      //    wireframe: true работает на ЛЮБОМ материале
+      new THREE.MeshBasicMaterial({ color: 0x00ffcc, wireframe: true }),
+    ];
+
+    // Метки для подписей
+    const labels = ['Basic', 'Phong', 'Standard', 'Physical\n(стекло)', 'Toon', 'Normal', 'Wireframe'];
+
+    // Создаём сферы и расставляем по горизонтали
+    const spacing = 2.0;
+    const offsetX = -(materials.length - 1) * spacing / 2; // центрируем
+
+    materials.forEach((mat, i) => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.x = offsetX + i * spacing;
+      scene.add(mesh);
+    });
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // ПОДПИСИ — через THREE.Sprite + CanvasTexture
+    //   Sprite всегда смотрит на камеру (billboarding)
+    // ═════════════════════════════════════════════════════════════════════════
+    function makeLabel(text) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256; canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.roundRect(0, 0, 256, 64, 8);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 22px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text.split('\n')[0], 128, text.includes('\n') ? 22 : 32);
+      if (text.includes('\n')) {
+        ctx.font = '16px monospace';
+        ctx.fillStyle = '#aaaaff';
+        ctx.fillText(text.split('\n')[1], 128, 46);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+      const sprite = new THREE.Sprite(mat);
+      sprite.scale.set(1.4, 0.35, 1); // ширина, высота, (z не важен для Sprite)
+      return sprite;
+    }
+
+    labels.forEach((lbl, i) => {
+      const sprite = makeLabel(lbl);
+      sprite.position.set(offsetX + i * spacing, -1.1, 0);
+      scene.add(sprite);
+    });
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // ENVIRONMENT MAP — отражения для металлических/стеклянных материалов
+    //   PMREMGenerator конвертирует любой источник освещения в env map
+    //   Без него metalness/transmission не дадут реалистичного результата
+    // ═════════════════════════════════════════════════════════════════════════
+    const pmremGen = new THREE.PMREMGenerator(renderer);
+    pmremGen.compileEquirectangularShader();
+
+    // RoomEnvironment — простое студийное окружение встроенное в Three.js
+    // Без внешних HDR файлов!
+    const { RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js');
+    const envMap = pmremGen.fromScene(new RoomEnvironment()).texture;
+
+    // scene.environment = envMap применяет env map ко всем PBR материалам на сцене
+    scene.environment = envMap;
+    pmremGen.dispose(); // освобождаем GPU ресурсы генератора (он больше не нужен)
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // CONTROLS + RESIZE + LOOP
+    // ═════════════════════════════════════════════════════════════════════════
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    window.addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    const clock = new THREE.Clock(); // Clock — удобный таймер для анимации
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      // clock.getElapsedTime() — секунды с момента создания Clock
+      // Используем для синусоидальной анимации независимой от fps
+      const t = clock.getElapsedTime();
+
+      // Все сферы медленно вращаются
+      scene.children.forEach(obj => {
+        if (obj.isMesh && obj.geometry === geo) {
+          obj.rotation.y = t * 0.4;
+        }
+      });
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>

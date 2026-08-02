@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js — 01: Основы</title>
+  <style>
+    /* Убираем все отступы и прячем скроллбар — canvas должен занять весь экран */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #000; }
+
+    /* Подсказка в углу */
+    #info {
+      position: absolute;
+      top: 12px; left: 12px;
+      color: #fff;
+      font: 14px/1.6 monospace;
+      pointer-events: none; /* не перехватывает мышь */
+    }
+  </style>
+</head>
+<body>
+  <div id="info">
+    📦 01 — Куб + освещение + орбитальная камера<br>
+    <small>Drag — вращать | Scroll — zoom | RMB — pan</small>
+  </div>
+
+  <!--
+    THREE.JS грузим через CDN.
+    importmap позволяет писать import 'three' как в Node.js, без сборщика.
+    Работает во всех современных браузерах.
+  -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    // ─────────────────────────────────────────────────────────────────────────
+    // ИМПОРТЫ
+    // ─────────────────────────────────────────────────────────────────────────
+    import * as THREE from 'three';
+
+    // OrbitControls — готовый контроллер: вращение, zoom, pan мышью
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 1. СЦЕНА (Scene)
+    //    Сцена — это "мир". Сюда добавляются все объекты, свет, туман.
+    //    Внутри — граф сцены (SceneGraph): дерево объектов с иерархией.
+    // ─────────────────────────────────────────────────────────────────────────
+    const scene = new THREE.Scene();
+
+    // Фон сцены — тёмно-синий цвет (можно задать текстуру, кубмап и т.д.)
+    scene.background = new THREE.Color(0x0a0a1a);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 2. КАМЕРА (PerspectiveCamera)
+    //    Имитирует человеческий глаз — объекты дальше кажутся меньше.
+    //    Параметры: fov (угол обзора °), aspect (ширина/высота), near, far
+    //    near/far — плоскости отсечения: всё ближе near и дальше far не рендерится
+    // ─────────────────────────────────────────────────────────────────────────
+    const camera = new THREE.PerspectiveCamera(
+      60,                                     // fov: угол зрения по вертикали
+      window.innerWidth / window.innerHeight,  // aspect ratio
+      0.1,                                    // near clipping plane
+      1000                                    // far clipping plane
+    );
+
+    // Позиция камеры в 3D пространстве (x, y, z)
+    // По умолчанию камера смотрит в сторону -Z (в начало координат)
+    camera.position.set(3, 2, 5);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 3. РЕНДЕРЕР (WebGLRenderer)
+    //    Использует WebGL (OpenGL в браузере) для отрисовки сцены в <canvas>.
+    //    WebGL — это API браузера, который напрямую вызывает GPU.
+    //    Three.js — это абстракция над WebGL. Без него писать шейдеры руками.
+    //    antialias: true — сглаживание краёв (MSAA через WebGL)
+    // ─────────────────────────────────────────────────────────────────────────
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+
+    // Размер холста = размер окна
+    renderer.setSize(window.innerWidth, window.innerHeight);
+
+    // Pixel ratio: на Retina-экранах devicePixelRatio = 2.
+    // Рендерим в реальном разрешении, Math.min(2) — не больше 2 (не убиваем GPU)
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+    // Включаем тени (по умолчанию выключены для производительности)
+    renderer.shadowMap.enabled = true;
+
+    // PCFSoftShadowMap — мягкие тени (Percentage Closer Filtering)
+    // Дороже BasicShadowMap, но намного красивее
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    // Добавляем canvas в DOM
+    document.body.appendChild(renderer.domElement);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 4. ОСВЕЩЕНИЕ
+    //    Без света MeshStandardMaterial будет чёрным!
+    //    Исключение: MeshBasicMaterial — игнорирует освещение
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // AmbientLight — рассеянный свет без направления, освещает всё равномерно
+    // Без него тёмные стороны объектов были бы абсолютно чёрными
+    const ambient = new THREE.AmbientLight(0xffffff, 0.4); // цвет, интенсивность
+    scene.add(ambient);
+
+    // DirectionalLight — параллельные лучи, как солнце (все лучи идут параллельно)
+    // Отличие от SpotLight: источник бесконечно далеко, нет затухания с расстоянием
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    dirLight.position.set(5, 10, 5);  // направление = от этой позиции к (0,0,0)
+    dirLight.castShadow = true;       // этот источник генерирует тени
+
+    // Shadow map — текстура тени (рендерится с точки зрения источника света)
+    // Чем больше — тем чётче тень, но больше VRAM
+    dirLight.shadow.mapSize.width  = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    scene.add(dirLight);
+
+    // PointLight — точечный свет, как лампочка (светит во все стороны)
+    // Параметры: цвет, интенсивность, дальность действия
+    const pointLight = new THREE.PointLight(0x4488ff, 2, 20);
+    pointLight.position.set(-3, 3, -3);
+    scene.add(pointLight);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 5. ГЕОМЕТРИЯ + МАТЕРИАЛ + MESH
+    //    Mesh = Geometry (форма/вершины) + Material (внешний вид/шейдер)
+    //    Geometry хранится в GPU буфере (BufferGeometry)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // BoxGeometry(ширина, высота, глубина, сегментыX, сегментыY, сегментыZ)
+    // Больше сегментов = плавнее деформации, но больше полигонов (тяжелее)
+    const boxGeo = new THREE.BoxGeometry(1.5, 1.5, 1.5, 2, 2, 2);
+
+    // MeshStandardMaterial — физически корректный (PBR) материал
+    // PBR = Physically Based Rendering: материал выглядит одинаково при любом освещении
+    // roughness: 0 = зеркало, 1 = полностью матовый
+    // metalness: 0 = пластик/диэлектрик, 1 = металл
+    const boxMat = new THREE.MeshStandardMaterial({
+      color:     0x44aaff,
+      roughness: 0.3,
+      metalness: 0.6,
+    });
+
+    // Mesh объединяет геометрию и материал в объект сцены
+    const cube = new THREE.Mesh(boxGeo, boxMat);
+    cube.castShadow    = true; // куб отбрасывает тени на другие объекты
+    cube.receiveShadow = true; // куб принимает тени от других объектов
+    scene.add(cube);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Пол — принимает тень от куба
+    // ─────────────────────────────────────────────────────────────────────────
+    const floorGeo = new THREE.PlaneGeometry(20, 20); // плоскость 20x20 единиц
+    const floorMat = new THREE.MeshStandardMaterial({
+      color:     0x222233,
+      roughness: 0.9,
+    });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
+
+    // PlaneGeometry по умолчанию вертикальная (в плоскости XY).
+    // Поворачиваем на -90° по оси X → лежит горизонтально (плоскость XZ)
+    floor.rotation.x = -Math.PI / 2; // -90° в радианах = -π/2
+    floor.position.y = -1.2;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 6. ВСПОМОГАТЕЛЬНЫЕ ОБЪЕКТЫ (Helpers) — только для разработки
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // GridHelper — сетка на полу (размер, количество клеток, цвет центра, цвет линий)
+    const grid = new THREE.GridHelper(20, 20, 0x444466, 0x222244);
+    grid.position.y = -1.19; // чуть выше пола, иначе z-fighting (мерцание)
+    scene.add(grid);
+
+    // AxesHelper — оси координат: X=красный, Y=зелёный, Z=синий, длина = 2
+    const axes = new THREE.AxesHelper(2);
+    scene.add(axes);
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 7. ORBIT CONTROLS
+    //    Привязывает управление мышью к камере: вращение, зум, панорама
+    // ─────────────────────────────────────────────────────────────────────────
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true; // инерция — плавное торможение при отпускании
+    controls.dampingFactor = 0.05; // 0.05 = 5% от скорости убирается каждый кадр
+    controls.minDistance   = 2;    // ближе нельзя zoom-нуть
+    controls.maxDistance   = 30;   // дальше нельзя
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 8. RESIZE — обновляем камеру и рендерер при изменении размера окна
+    // ─────────────────────────────────────────────────────────────────────────
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix(); // ОБЯЗАТЕЛЬНО после изменения любых параметров камеры!
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 9. АНИМАЦИОННЫЙ ЦИКЛ (Render Loop / Game Loop)
+    //    requestAnimationFrame вызывает функцию перед следующим кадром браузера
+    //    Браузер сам управляет частотой (обычно 60/144 fps, синхронизация с vsync)
+    //    Это намного лучше setInterval: пауза когда вкладка не активна
+    // ─────────────────────────────────────────────────────────────────────────
+    function animate() {
+      requestAnimationFrame(animate); // планируем следующий кадр
+
+      // Вращаем куб — rotation.x/y в радианах
+      // Каждый кадр прибавляем маленький угол → плавное вращение
+      cube.rotation.x += 0.005;
+      cube.rotation.y += 0.008;
+
+      // НУЖНО вызывать каждый кадр если enableDamping = true
+      controls.update();
+
+      // Рендерим сцену с точки зрения камеры на canvas
+      renderer.render(scene, camera);
+    }
+
+    animate(); // запускаем цикл
+  </script>
+</body>
+</html>

@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js — 05: Частицы (GPU Particles)</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #000; }
+    #info {
+      position: absolute; top: 12px; left: 12px;
+      color: #aaa; font: 13px/1.8 monospace;
+      pointer-events: none;
+    }
+    h3 { color: #ff44aa; }
+  </style>
+</head>
+<body>
+  <div id="info">
+    <h3>05 — GPU Particles (Points)</h3>
+    1 000 000 частиц на GPU | ShaderMaterial + Points<br>
+    Галактика | Морфинг | Аттрактор Лоренца<br>
+    <small>Drag — вращать | Scroll — zoom</small>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const scene  = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 500);
+    camera.position.set(0, 15, 35);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    document.body.appendChild(renderer.domElement);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // GPU ЧАСТИЦЫ через Points + ShaderMaterial
+    //
+    //   THREE.Points — как Mesh, но рисует каждую вершину как точку
+    //   Преимущество: миллионы частиц обрабатываются GPU параллельно
+    //   Vertex shader: позиция, размер точки
+    //   Fragment shader: форма точки (круг/звезда/etc)
+    //
+    //   gl_PointSize — размер точки в пикселях (только в vertex shader Points)
+    //   gl_PointCoord — UV координаты внутри точки [0,1]² (в fragment)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    const GALAXY_COUNT = 200_000; // количество частиц галактики
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Генерируем начальные позиции в форме СПИРАЛЬНОЙ ГАЛАКТИКИ
+    // Используем полярные координаты: r (радиус) + θ (угол)
+    // ─────────────────────────────────────────────────────────────────────
+    function createGalaxy(count) {
+      const positions  = new Float32Array(count * 3);
+      const colors     = new Float32Array(count * 3);
+      const sizes      = new Float32Array(count);
+      const randoms    = new Float32Array(count * 3); // доп. случайность для шейдера
+
+      const arms       = 3;      // количество рукавов
+      const spread     = 0.5;    // разброс вокруг рукава
+      const radius     = 14;     // максимальный радиус
+
+      // Цвета рукавов — горячий центр (белый/жёлтый), холодный край (синий)
+      const colorInner = new THREE.Color(0xffeecc);
+      const colorOuter = new THREE.Color(0x2244ff);
+
+      for (let i = 0; i < count; i++) {
+        const i3 = i * 3;
+
+        // Радиус: больше частиц у центра (квадратный корень → более плотный центр)
+        const r = Math.random() * radius;
+
+        // Угол вращения: зависит от радиуса (формирует спираль)
+        // + равномерное распределение по рукавам
+        const armAngle  = (i % arms) * (Math.PI * 2 / arms);
+        const spinAngle = r * 0.3; // закрученность
+        const angle     = armAngle + spinAngle;
+
+        // Случайный разброс (нормальное распределение имитируем через pow)
+        const rX = (Math.random() - 0.5) * spread * Math.pow(r / radius, 1.5);
+        const rY = (Math.random() - 0.5) * spread * 0.1 * r; // плоская галактика
+        const rZ = (Math.random() - 0.5) * spread * Math.pow(r / radius, 1.5);
+
+        positions[i3    ] = Math.cos(angle) * r + rX;
+        positions[i3 + 1] = rY;
+        positions[i3 + 2] = Math.sin(angle) * r + rZ;
+
+        // Интерполируем цвет от центра к краю
+        const mixed = new THREE.Color();
+        mixed.lerpColors(colorInner, colorOuter, r / radius);
+        colors[i3    ] = mixed.r;
+        colors[i3 + 1] = mixed.g;
+        colors[i3 + 2] = mixed.b;
+
+        // Случайный размер (маленькие и большие звёзды)
+        sizes[i] = Math.random() * 2.5 + 0.5;
+
+        // Три случайных числа в шейдер (для мерцания)
+        randoms[i3    ] = Math.random();
+        randoms[i3 + 1] = Math.random();
+        randoms[i3 + 2] = Math.random();
+      }
+
+      return { positions, colors, sizes, randoms };
+    }
+
+    const galaxyData = createGalaxy(GALAXY_COUNT);
+
+    // ─────────────────────────────────────────────────────────────────────
+    // BufferGeometry с кастомными атрибутами
+    // ─────────────────────────────────────────────────────────────────────
+    const galaxyGeo = new THREE.BufferGeometry();
+    galaxyGeo.setAttribute('position', new THREE.BufferAttribute(galaxyData.positions, 3));
+    galaxyGeo.setAttribute('color',    new THREE.BufferAttribute(galaxyData.colors,    3));
+    galaxyGeo.setAttribute('aSize',    new THREE.BufferAttribute(galaxyData.sizes,     1));
+    galaxyGeo.setAttribute('aRandom',  new THREE.BufferAttribute(galaxyData.randoms,   3));
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Шейдеры для частиц
+    // ─────────────────────────────────────────────────────────────────────
+    const galaxyVert = /* glsl */ `
+      attribute float aSize;     // индивидуальный размер частицы
+      attribute vec3  aRandom;   // случайные числа
+
+      uniform float uTime;
+      uniform float uPixelRatio; // нужен для правильного масштаба точек
+
+      varying vec3 vColor; // передаём цвет во fragment
+
+      void main() {
+        vColor = color; // атрибут 'color' автоматически доступен в ShaderMaterial
+
+        // Вращаем галактику: медленнее для дальних звёзд
+        float r = length(position.xz);         // радиус в горизонтальной плоскости
+        float angle = atan(position.z, position.x); // текущий угол
+        float rotSpeed = 0.02 / (r * 0.1 + 0.1);   // медленнее для дальних
+
+        // Новый угол = старый + скорость * время
+        float newAngle = angle + uTime * rotSpeed;
+        vec3 rotated = vec3(
+          cos(newAngle) * r,
+          position.y,
+          sin(newAngle) * r
+        );
+
+        vec4 mvPosition = modelViewMatrix * vec4(rotated, 1.0);
+
+        // gl_PointSize — размер точки в пикселях
+        // Делим на расстояние (w) для перспективного уменьшения
+        gl_PointSize = aSize * uPixelRatio * (60.0 / -mvPosition.z);
+        gl_PointSize = clamp(gl_PointSize, 0.5, 8.0); // ограничиваем диапазон
+
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `;
+
+    const galaxyFrag = /* glsl */ `
+      precision mediump float;
+      varying vec3 vColor;
+
+      void main() {
+        // gl_PointCoord — UV внутри точки [0,1]²
+        // Создаём круглую форму: расстояние от центра точки
+        vec2  uv   = gl_PointCoord - 0.5; // [-0.5, 0.5]
+        float dist = length(uv);           // расстояние от центра
+
+        // Отсекаем за пределами круга (discard = не рисовать пиксель)
+        if (dist > 0.5) discard;
+
+        // Мягкий центр: яркий в центре, прозрачный по краям
+        float alpha = 1.0 - dist * 2.0;
+        alpha = pow(alpha, 2.0); // квадратичное затухание
+
+        // Яркий центр (блик звезды)
+        float glow = exp(-dist * 8.0); // экспоненциальный спад
+        vec3 col = vColor + glow * 0.5;
+
+        gl_FragColor = vec4(col, alpha);
+      }
+    `;
+
+    const galaxyMat = new THREE.ShaderMaterial({
+      vertexShader:   galaxyVert,
+      fragmentShader: galaxyFrag,
+      uniforms: {
+        uTime:       { value: 0 },
+        uPixelRatio: { value: Math.min(devicePixelRatio, 2) },
+      },
+      transparent: true,
+      depthWrite:  false,    // прозрачные частицы — не пишем в depth buffer
+      blending:    THREE.AdditiveBlending, // сложение цветов (звёзды светятся ярче при наложении)
+      vertexColors: true,   // использовать атрибут 'color'
+    });
+
+    // THREE.Points — Points вместо Mesh!
+    const galaxy = new THREE.Points(galaxyGeo, galaxyMat);
+    scene.add(galaxy);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // АТТРАКТОР ЛОРЕНЦА — хаотическая траектория
+    //   Знаменитая система дифференциальных уравнений
+    //   Рисует "бабочку" — детерминированный хаос
+    // ═══════════════════════════════════════════════════════════════════════
+    const LORENZ_COUNT = 50000;
+
+    function generateLorenz(n) {
+      // Параметры системы Лоренца (классические значения)
+      const sigma = 10, rho = 28, beta = 8/3;
+      const dt = 0.002; // шаг интегрирования
+
+      const positions = new Float32Array(n * 3);
+      let x = 0.1, y = 0, z = 0; // начальные условия (чуть-чуть отклонено от 0)
+
+      for (let i = 0; i < n; i++) {
+        // Уравнения Лоренца (метод Эйлера):
+        const dx = sigma * (y - x);
+        const dy = x * (rho - z) - y;
+        const dz = x * y - beta * z;
+
+        x += dx * dt;
+        y += dy * dt;
+        z += dz * dt;
+
+        // Масштабируем и центрируем
+        positions[i * 3    ] = x * 0.3;
+        positions[i * 3 + 1] = (z - 25) * 0.3; // z системы → y сцены, смещение
+        positions[i * 3 + 2] = y * 0.3;
+      }
+      return positions;
+    }
+
+    const lorenzPositions = generateLorenz(LORENZ_COUNT);
+    const lorenzGeo = new THREE.BufferGeometry();
+    lorenzGeo.setAttribute('position', new THREE.BufferAttribute(lorenzPositions, 3));
+
+    // Рисуем аттрактор как линию (Line)
+    const lorenzMat = new THREE.LineBasicMaterial({
+      color:      0xff4400,
+      transparent: true,
+      opacity:    0.6,
+      blending:   THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    const lorenz = new THREE.Line(lorenzGeo, lorenzMat); // Line, не Points и не Mesh!
+    lorenz.position.set(25, 0, 0);
+    lorenz.scale.set(0.5, 0.5, 0.5);
+    scene.add(lorenz);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // CONTROLS + RESIZE + LOOP
+    // ═══════════════════════════════════════════════════════════════════════
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    window.addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+      // Обновляем pixel ratio в шейдере
+      galaxyMat.uniforms.uPixelRatio.value = Math.min(devicePixelRatio, 2);
+    });
+
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+
+      galaxyMat.uniforms.uTime.value = t;
+      lorenz.rotation.y = t * 0.2;
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>

@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js — 03: Кастомная Геометрия</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #0a0a12; }
+    #info {
+      position: absolute; top: 12px; left: 12px;
+      color: #ccc; font: 13px/1.8 monospace; pointer-events: none;
+    }
+    h3 { color: #ffaa44; }
+  </style>
+</head>
+<body>
+  <div id="info">
+    <h3>03 — Кастомная геометрия / BufferGeometry</h3>
+    Terrain из шума Perlin | Parametric curves | Custom shape<br>
+    <small>Drag — вращать | Scroll — zoom</small>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const scene    = new THREE.Scene();
+    scene.background = new THREE.Color(0x0a0a12);
+    scene.fog        = new THREE.FogExp2(0x0a0a12, 0.035); // экспоненциальный туман
+
+    const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 200);
+    camera.position.set(0, 15, 30);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // Освещение
+    scene.add(new THREE.AmbientLight(0x334455, 1));
+    const sun = new THREE.DirectionalLight(0xffeedd, 2);
+    sun.position.set(20, 30, 10);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 0.5;
+    sun.shadow.camera.far  = 100;
+    sun.shadow.camera.left = sun.shadow.camera.bottom = -30;
+    sun.shadow.camera.right = sun.shadow.camera.top   =  30;
+    scene.add(sun);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // МАТЕМАТИКА: ШУМОВАЯ ФУНКЦИЯ (упрощённый Perlin / Value noise)
+    //   Настоящий Perlin шум сложнее, но принцип тот же:
+    //   smooth(x) — S-кривая для плавной интерполяции
+    //   lerp — линейная интерполяция
+    //   Noise возвращает значение [-1, 1] по 2D координатам
+    // ═══════════════════════════════════════════════════════════════════════
+
+    // Псевдослучайный "хэш" для целых координат
+    function hash2(x, y) {
+      const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+      return n - Math.floor(n); // дробная часть = [0, 1)
+    }
+
+    // S-кривая (smoothstep): f(t) = 3t²-2t³ — плавнее линейной интерполяции
+    function smooth(t) { return t * t * (3 - 2 * t); }
+
+    // Линейная интерполяция: между a и b по параметру t [0,1]
+    function lerp(a, b, t) { return a + (b - a) * t; }
+
+    // Value noise: интерполируем случайные значения в 4 углах ячейки
+    function valueNoise(x, y) {
+      const ix = Math.floor(x), iy = Math.floor(y);
+      const fx = x - ix,         fy = y - iy;
+      const ux = smooth(fx),      uy = smooth(fy);
+
+      // Значения в 4 углах
+      const a = hash2(ix,     iy    );
+      const b = hash2(ix + 1, iy    );
+      const c = hash2(ix,     iy + 1);
+      const d = hash2(ix + 1, iy + 1);
+
+      // Билинейная интерполяция
+      return lerp(lerp(a, b, ux), lerp(c, d, ux), uy);
+    }
+
+    // fBm (fractional Brownian Motion) — накладываем несколько октав шума
+    // Каждая октава: удваиваем частоту, уменьшаем амплитуду
+    // Результат: органичный рельеф (горы, облака, огонь)
+    function fbm(x, y, octaves = 6) {
+      let value = 0, amplitude = 0.5, frequency = 1, max = 0;
+      for (let i = 0; i < octaves; i++) {
+        value     += amplitude * valueNoise(x * frequency, y * frequency);
+        max       += amplitude;
+        amplitude *= 0.5;  // каждый раз амплитуда уменьшается вдвое
+        frequency *= 2.0;  // частота удваивается
+      }
+      return value / max; // нормализуем [0, 1]
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // TERRAIN (ландшафт) через BufferGeometry
+    //
+    //   BufferGeometry — основа всей геометрии в Three.js.
+    //   Хранит данные в типизированных массивах (Float32Array) — напрямую в GPU.
+    //   Атрибуты: position, normal, uv, color, ...
+    //
+    //   Структура сетки (grid):
+    //   vertices[row][col] → 3 числа (x, y, z) в массиве position
+    //   Каждый квадрат → 2 треугольника → 6 индексов в массиве index
+    // ═══════════════════════════════════════════════════════════════════════
+    function createTerrain(size = 50, resolution = 100, height = 8) {
+      const geo = new THREE.BufferGeometry();
+
+      const vertCount = (resolution + 1) * (resolution + 1);
+      // Float32Array — эффективнее обычного Array, напрямую идёт в WebGL буфер
+      const positions = new Float32Array(vertCount * 3); // x,y,z на каждую вершину
+      const normals   = new Float32Array(vertCount * 3);
+      const uvs       = new Float32Array(vertCount * 2); // u,v на каждую вершину
+      const colors    = new Float32Array(vertCount * 3); // r,g,b на каждую вершину
+
+      const half = size / 2;
+      let idx = 0;
+
+      for (let row = 0; row <= resolution; row++) {
+        for (let col = 0; col <= resolution; col++) {
+          // Нормализованные координаты [0, 1]
+          const u = col / resolution;
+          const v = row / resolution;
+
+          const x = (u - 0.5) * size;
+          const z = (v - 0.5) * size;
+
+          // Высота из fBm шума
+          const h = fbm(u * 3 + 10, v * 3 + 10) * height;
+
+          positions[idx * 3    ] = x;
+          positions[idx * 3 + 1] = h;
+          positions[idx * 3 + 2] = z;
+
+          uvs[idx * 2    ] = u;
+          uvs[idx * 2 + 1] = v;
+
+          // Цвет зависит от высоты — снег/скала/трава/вода
+          const t = h / height; // [0, 1]
+          let r, g, b;
+          if (t < 0.2)       { r = 0.1; g = 0.2; b = 0.5; } // вода — синий
+          else if (t < 0.4)  { r = 0.3; g = 0.5; b = 0.2; } // трава — зелёный
+          else if (t < 0.7)  { r = 0.4; g = 0.3; b = 0.2; } // скала — коричневый
+          else               { r = 0.9; g = 0.9; b = 1.0; } // снег — белый
+
+          colors[idx * 3    ] = r;
+          colors[idx * 3 + 1] = g;
+          colors[idx * 3 + 2] = b;
+
+          idx++;
+        }
+      }
+
+      // Создаём треугольники (индексы)
+      // Для каждого квадрата из 4 вершин делаем 2 треугольника
+      const indexCount = resolution * resolution * 6;
+      const indices = new Uint32Array(indexCount);
+      let iIdx = 0;
+      const stride = resolution + 1; // вершин в строке
+
+      for (let row = 0; row < resolution; row++) {
+        for (let col = 0; col < resolution; col++) {
+          // Индексы 4 вершин квадрата:
+          // a─b
+          // │╲│
+          // c─d
+          const a = row * stride + col;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+
+          // Треугольник 1: a, c, b (против часовой — front face)
+          indices[iIdx++] = a;
+          indices[iIdx++] = c;
+          indices[iIdx++] = b;
+
+          // Треугольник 2: b, c, d
+          indices[iIdx++] = b;
+          indices[iIdx++] = c;
+          indices[iIdx++] = d;
+        }
+      }
+
+      // Устанавливаем атрибуты геометрии
+      // BufferAttribute(array, itemSize): itemSize = количество чисел на элемент
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setAttribute('uv',       new THREE.BufferAttribute(uvs,       2));
+      geo.setAttribute('color',    new THREE.BufferAttribute(colors,    3));
+      geo.setIndex(new THREE.BufferAttribute(indices, 1));
+
+      // computeVertexNormals() — автоматически вычисляет нормали по треугольникам
+      // Нормаль = перпендикуляр к поверхности, нужен для освещения
+      geo.computeVertexNormals();
+
+      return geo;
+    }
+
+    const terrainGeo = createTerrain(60, 128, 10);
+    const terrainMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,  // использовать атрибут 'color' для цвета вершин
+      roughness: 0.9,
+      metalness: 0.0,
+      side: THREE.FrontSide,
+    });
+
+    const terrain = new THREE.Mesh(terrainGeo, terrainMat);
+    terrain.receiveShadow = true;
+    terrain.castShadow    = true;
+    terrain.position.y    = -5;
+    scene.add(terrain);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // КРИВЫЕ (Curves) и TubeGeometry
+    //   CatmullRomCurve3 — плавная кривая через набор точек (сплайн)
+    //   TubeGeometry — создаёт "трубу" вдоль кривой
+    // ═══════════════════════════════════════════════════════════════════════
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-10, 5,  0),
+      new THREE.Vector3( -5, 10, -8),
+      new THREE.Vector3(  0, 7,  5),
+      new THREE.Vector3(  5, 12, -5),
+      new THREE.Vector3( 10, 5,  0),
+    ]);
+
+    // TubeGeometry(curve, tubularSegments, radius, radialSegments, closed)
+    const tubeGeo = new THREE.TubeGeometry(curve, 100, 0.15, 12, false);
+    const tubeMat = new THREE.MeshStandardMaterial({
+      color:     0x00eeff,
+      roughness: 0.1,
+      metalness: 0.9,
+      emissive:  new THREE.Color(0x003344), // самосвечение (не зависит от света)
+    });
+    scene.add(new THREE.Mesh(tubeGeo, tubeMat));
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // LATHE GEOMETRY — поверхность вращения
+    //   Задаём 2D профиль, Three.js вращает его вокруг оси Y
+    //   Используется для: вазы, бокалы, колонны, башни
+    // ═══════════════════════════════════════════════════════════════════════
+    const profilePoints = [];
+    for (let i = 0; i <= 20; i++) {
+      const t = i / 20; // 0..1
+      // Форма вазы через синус
+      const x = 0.5 + Math.sin(t * Math.PI) * 0.8 + Math.sin(t * Math.PI * 3) * 0.15;
+      const y = t * 4; // высота 0..4
+      profilePoints.push(new THREE.Vector2(x, y));
+    }
+
+    // LatheGeometry(points, segments, phiStart, phiLength)
+    // phiLength = 2π → полный круг (по умолчанию)
+    const latheGeo = new THREE.LatheGeometry(profilePoints, 64);
+    const latheMat = new THREE.MeshStandardMaterial({
+      color:     0xff6633,
+      roughness: 0.4,
+      metalness: 0.3,
+    });
+    const vase = new THREE.Mesh(latheGeo, latheMat);
+    vase.position.set(15, -5, 0);
+    vase.castShadow = true;
+    scene.add(vase);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // EXTRUDED SHAPE — выдавливание 2D фигуры в 3D
+    //   Shape → ExtrudeGeometry: как выдавить букву "A" в 3D логотипе
+    // ═══════════════════════════════════════════════════════════════════════
+    const starShape = new THREE.Shape();
+    const points = 5;
+    const outerR = 1.5, innerR = 0.6;
+    for (let i = 0; i < points * 2; i++) {
+      const angle = (i / (points * 2)) * Math.PI * 2 - Math.PI / 2;
+      const r = i % 2 === 0 ? outerR : innerR;
+      const x = Math.cos(angle) * r;
+      const y = Math.sin(angle) * r;
+      if (i === 0) starShape.moveTo(x, y);
+      else         starShape.lineTo(x, y);
+    }
+    starShape.closePath();
+
+    const extrudeSettings = {
+      depth:        0.5,   // глубина выдавливания
+      bevelEnabled: true,  // фаска (скруглённые края)
+      bevelThickness: 0.1,
+      bevelSize:      0.08,
+      bevelSegments:  4,
+    };
+
+    const starGeo = new THREE.ExtrudeGeometry(starShape, extrudeSettings);
+    const starMat = new THREE.MeshStandardMaterial({ color: 0xffdd00, metalness: 0.5, roughness: 0.3 });
+    const star = new THREE.Mesh(starGeo, starMat);
+    star.position.set(-15, 0, 0);
+    star.castShadow = true;
+    scene.add(star);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // CONTROLS + RESIZE + LOOP
+    // ═══════════════════════════════════════════════════════════════════════
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.target.set(0, 0, 0);
+
+    window.addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+
+      // Вращение звезды
+      star.rotation.z = t;
+      star.rotation.x = Math.sin(t * 0.5) * 0.3;
+
+      // Вращение вазы
+      vase.rotation.y = t * 0.5;
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  </script>
+</body>
+</html>

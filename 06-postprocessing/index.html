@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js — 06: Post-Processing (EffectComposer)</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #000; }
+    #info {
+      position: absolute; top: 12px; left: 12px;
+      color: #aaa; font: 13px/1.8 monospace; pointer-events: none;
+    }
+    h3 { color: #aaff88; }
+    #controls {
+      position: absolute; bottom: 20px; left: 50%;
+      transform: translateX(-50%);
+      display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;
+    }
+    button {
+      padding: 8px 16px; border: 1px solid #444; background: rgba(0,0,0,.7);
+      color: #fff; font: 13px monospace; cursor: pointer; border-radius: 4px;
+      transition: background 0.2s;
+    }
+    button:hover { background: rgba(255,255,255,.15); }
+    button.active { border-color: #88ff44; color: #88ff44; }
+  </style>
+</head>
+<body>
+  <div id="info">
+    <h3>06 — Post-Processing</h3>
+    Bloom | Chromatic Aberration | Film Grain | SSAO | Glitch
+  </div>
+  <div id="controls"></div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls }    from 'three/addons/controls/OrbitControls.js';
+
+    // ─── Post-processing passes ─────────────────────────────────────────
+    // EffectComposer — управляет цепочкой эффектов (passes)
+    // Каждый Pass рендерит в промежуточный буфер (RenderTarget)
+    // и передаёт результат следующему Pass
+    import { EffectComposer }   from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass }       from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass }  from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { ShaderPass }       from 'three/addons/postprocessing/ShaderPass.js';
+    import { GlitchPass }       from 'three/addons/postprocessing/GlitchPass.js';
+    import { FilmPass }         from 'three/addons/postprocessing/FilmPass.js';
+    import { OutputPass }       from 'three/addons/postprocessing/OutputPass.js';
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // SCENE SETUP
+    // ═══════════════════════════════════════════════════════════════════════
+    const scene    = new THREE.Scene();
+    scene.background = new THREE.Color(0x000510);
+
+    const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 100);
+    camera.position.set(0, 3, 8);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+
+    // toneMapping — преобразует HDR яркость в LDR (экран)
+    // ACESFilmicToneMapping — кинематографическое тон-маппирование
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0; // экспозиция
+
+    // outputColorSpace — линейное → sRGB (гамма-коррекция)
+    // Без этого цвета будут выглядеть слишком тёмными или слишком яркими
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    document.body.appendChild(renderer.domElement);
+
+    // Освещение
+    scene.add(new THREE.AmbientLight(0x111133, 2));
+    const sun = new THREE.DirectionalLight(0xffeedd, 3);
+    sun.position.set(5, 8, 5);
+    scene.add(sun);
+
+    // Цветные точечные источники (для эффекта bloom)
+    [[0xff4400, [-3, 2, 0]], [0x0044ff, [3, 2, 0]], [0x00ff88, [0, 4, -2]]].forEach(([color, pos]) => {
+      const pl = new THREE.PointLight(color, 5, 15);
+      pl.position.set(...pos);
+      scene.add(pl);
+      // Маленькая сфера на месте источника (для bloom'а — очень яркие объекты)
+      const sphere = new THREE.Mesh(
+        new THREE.SphereGeometry(0.15),
+        new THREE.MeshBasicMaterial({ color }) // Basic не реагирует на свет → всегда bright
+      );
+      sphere.position.set(...pos);
+      scene.add(sphere);
+    });
+
+    // Объекты сцены
+    const objects = [];
+    const geos  = [
+      new THREE.TorusKnotGeometry(0.7, 0.25, 200, 32),
+      new THREE.IcosahedronGeometry(0.8, 3),
+      new THREE.OctahedronGeometry(0.8),
+    ];
+    const mats = [
+      new THREE.MeshStandardMaterial({ color: 0x8833ff, roughness: 0.1, metalness: 0.9 }),
+      new THREE.MeshStandardMaterial({ color: 0xff3388, roughness: 0.3, metalness: 0.7 }),
+      new THREE.MeshStandardMaterial({ color: 0x33ffaa, roughness: 0.2, metalness: 0.8 }),
+    ];
+
+    geos.forEach((geo, i) => {
+      const mesh = new THREE.Mesh(geo, mats[i]);
+      mesh.position.x = (i - 1) * 3;
+      scene.add(mesh);
+      objects.push(mesh);
+    });
+
+    // Пол
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(20, 20),
+      new THREE.MeshStandardMaterial({ color: 0x111122, roughness: 0.9 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -1.2;
+    scene.add(floor);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // EFFECT COMPOSER — цепочка пост-обработки
+    //
+    //   Принцип работы:
+    //   1. RenderPass     — рендерит сцену в RenderTarget (не на экран!)
+    //   2. UnrealBloomPass — читает RenderTarget, добавляет bloom, пишет в новый RT
+    //   3. ShaderPass     — кастомный эффект (хроматическая аберрация)
+    //   4. FilmPass       — зернистость плёнки
+    //   5. OutputPass     — финальный вывод на экран (тон-маппинг + цветовое пространство)
+    //
+    //   RenderTarget — текстура в памяти GPU, куда рендерим (вместо экрана)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    const composer = new EffectComposer(renderer);
+
+    // Pass 1: Рендерим основную сцену
+    const renderPass = new RenderPass(scene, camera);
+    composer.addPass(renderPass);
+
+    // Pass 2: Unreal Bloom — HDR Bloom
+    //   Берёт пиксели ярче threshold, размывает их и добавляет поверх
+    //   strength — интенсивность, radius — радиус размытия, threshold — порог яркости
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(innerWidth, innerHeight),
+      1.5,   // strength
+      0.4,   // radius
+      0.85   // threshold (пиксели ярче 0.85 дают bloom)
+    );
+    composer.addPass(bloomPass);
+
+    // Pass 3: Хроматическая аберрация (кастомный ShaderPass)
+    //   Хроматическая аберрация — R/G/B каналы смещены по-разному
+    //   Имитирует линзы старых объективов/CRT мониторов
+    const chromaticShader = {
+      uniforms: {
+        tDiffuse: { value: null }, // tDiffuse — входная текстура (автоматически из предыдущего pass)
+        uOffset:  { value: 0.003 },
+        uTime:    { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform float uOffset;
+        uniform float uTime;
+        varying vec2 vUv;
+
+        void main() {
+          // Смещение от центра экрана (края аберрируют сильнее)
+          vec2 center = vUv - 0.5;
+          float dist  = length(center);
+
+          // Анимированное смещение RGB каналов
+          float offset = uOffset * dist * (1.0 + sin(uTime) * 0.5);
+
+          // Красный канал: чуть смещён в одну сторону
+          float r = texture2D(tDiffuse, vUv + center * offset).r;
+          // Зелёный: без смещения
+          float g = texture2D(tDiffuse, vUv).g;
+          // Синий: смещён в другую
+          float b = texture2D(tDiffuse, vUv - center * offset).b;
+
+          gl_FragColor = vec4(r, g, b, 1.0);
+        }
+      `,
+    };
+
+    const chromaticPass = new ShaderPass(chromaticShader);
+    composer.addPass(chromaticPass);
+
+    // Pass 4: Виньетка (затемнение краёв — эффект старой камеры)
+    const vignetteShader = {
+      uniforms: {
+        tDiffuse:  { value: null },
+        uDarkness: { value: 1.2 },
+        uOffset:   { value: 0.9 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform float uDarkness;
+        uniform float uOffset;
+        varying vec2 vUv;
+
+        void main() {
+          vec4 col = texture2D(tDiffuse, vUv);
+          // Расстояние от центра
+          vec2  uv   = vUv - 0.5;
+          float dist = dot(uv, uv) * uDarkness;
+          // Затемняем края: pow(offset - dist, darkness) → 0 у краёв
+          float vignette = clamp(pow(uOffset - dist, uDarkness), 0.0, 1.0);
+          col.rgb *= vignette;
+          gl_FragColor = col;
+        }
+      `,
+    };
+
+    const vignettePass = new ShaderPass(vignetteShader);
+    composer.addPass(vignettePass);
+
+    // Pass 5: Film grain — зернистость плёнки
+    // noiseIntensity, scanlinesIntensity, scanlinesCount, grayscale
+    const filmPass = new FilmPass(0.3); // интенсивность шума
+    filmPass.enabled = false; // выключен по умолчанию
+    composer.addPass(filmPass);
+
+    // Pass 6: Glitch эффект
+    const glitchPass = new GlitchPass();
+    glitchPass.enabled = false;
+    composer.addPass(glitchPass);
+
+    // Pass 7: OutputPass — ОБЯЗАТЕЛЬНО последним
+    //   Применяет tone mapping и конвертацию цветового пространства
+    const outputPass = new OutputPass();
+    composer.addPass(outputPass);
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // UI — кнопки включения/выключения эффектов
+    // ═══════════════════════════════════════════════════════════════════════
+    const toggles = [
+      { label: 'Bloom',         pass: bloomPass,    key: 'enabled' },
+      { label: 'Chromatic AB',  pass: chromaticPass, key: 'enabled' },
+      { label: 'Vignette',      pass: vignettePass,  key: 'enabled' },
+      { label: 'Film Grain',    pass: filmPass,      key: 'enabled' },
+      { label: 'Glitch',        pass: glitchPass,    key: 'enabled' },
+    ];
+
+    const ctrlDiv = document.getElementById('controls');
+    toggles.forEach(({ label, pass }) => {
+      const btn = document.createElement('button');
+      btn.textContent = label;
+      if (pass.enabled) btn.classList.add('active');
+      btn.addEventListener('click', () => {
+        pass.enabled = !pass.enabled;
+        btn.classList.toggle('active', pass.enabled);
+      });
+      ctrlDiv.appendChild(btn);
+    });
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // CONTROLS + RESIZE + LOOP
+    // ═══════════════════════════════════════════════════════════════════════
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    window.addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+      // Важно! Composer тоже надо ресайзить
+      composer.setSize(innerWidth, innerHeight);
+      bloomPass.resolution.set(innerWidth, innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+
+      objects.forEach((obj, i) => {
+        obj.rotation.y = t * (0.3 + i * 0.1);
+        obj.rotation.x = t * 0.1;
+        obj.position.y = Math.sin(t + i * 1.2) * 0.3;
+      });
+
+      // Обновляем uniform хроматической аберрации
+      chromaticPass.uniforms.uTime.value = t;
+
+      controls.update();
+
+      // ВАЖНО: используем composer.render() вместо renderer.render()!
+      // composer сам вызывает renderer внутри
+      composer.render();
+    }
+
+    animate();
+  </script>
+</body>
+</html>

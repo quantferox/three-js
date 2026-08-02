@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js — Курс от простого к сложному</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #060614;
+      color: #e0e0ff;
+      font-family: 'Segoe UI', system-ui, monospace;
+      min-height: 100vh;
+      padding: 40px 20px;
+    }
+
+    h1 {
+      text-align: center;
+      font-size: clamp(1.5rem, 4vw, 2.5rem);
+      background: linear-gradient(90deg, #4488ff, #ff44aa, #44ffcc);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+      margin-bottom: 8px;
+    }
+
+    .subtitle {
+      text-align: center;
+      color: #667;
+      font-size: 0.95rem;
+      margin-bottom: 48px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 20px;
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: linear-gradient(135deg, rgba(255,255,255,.04) 0%, rgba(255,255,255,.01) 100%);
+      border: 1px solid rgba(255,255,255,.08);
+      border-radius: 12px;
+      padding: 24px;
+      text-decoration: none;
+      color: inherit;
+      transition: transform .2s, border-color .2s, box-shadow .2s;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .card::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at top left, var(--accent, #4488ff22), transparent 70%);
+      opacity: 0;
+      transition: opacity .3s;
+    }
+
+    .card:hover {
+      transform: translateY(-4px);
+      border-color: rgba(255,255,255,.2);
+      box-shadow: 0 8px 32px rgba(0,0,0,.4);
+    }
+    .card:hover::before { opacity: 1; }
+
+    .card-number {
+      font-size: 0.75rem;
+      color: #556;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+
+    .card-title {
+      font-size: 1.2rem;
+      font-weight: 600;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .card-desc {
+      font-size: 0.85rem;
+      line-height: 1.6;
+      color: #889;
+    }
+
+    .tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 3px;
+      font-size: 0.7rem;
+      margin: 4px 2px 0;
+      font-family: monospace;
+    }
+
+    .tag-easy   { background: #1a3320; color: #66dd88; }
+    .tag-medium { background: #332200; color: #ffaa44; }
+    .tag-hard   { background: #330011; color: #ff6688; }
+    .tag-concept { background: #111133; color: #8899ff; }
+
+    .difficulty {
+      position: absolute;
+      top: 16px; right: 16px;
+      font-size: 0.7rem;
+      padding: 3px 8px;
+      border-radius: 20px;
+    }
+
+    footer {
+      text-align: center;
+      margin-top: 60px;
+      color: #334;
+      font-size: 0.8rem;
+      line-height: 2;
+    }
+    footer a { color: #4488ff; }
+  </style>
+</head>
+<body>
+  <h1>Three.js — Курс</h1>
+  <p class="subtitle">От первого куба до шейдеров, физики и постобработки</p>
+
+  <div class="grid">
+
+    <a class="card" href="01-basics/index.html" style="--accent:#4488ff33">
+      <div class="card-number">УРОК 01</div>
+      <div class="card-title">📦 Основы Three.js</div>
+      <div class="card-desc">
+        Scene · Camera · Renderer · Mesh<br>
+        Освещение · Тени · OrbitControls<br>
+        Анимационный цикл (requestAnimationFrame)
+      </div>
+      <br>
+      <span class="tag tag-concept">Scene Graph</span>
+      <span class="tag tag-concept">WebGL</span>
+      <span class="tag tag-easy">⬤ Базовый</span>
+    </a>
+
+    <a class="card" href="02-materials/index.html" style="--accent:#ff448833">
+      <div class="card-number">УРОК 02</div>
+      <div class="card-title">🎨 Материалы и текстуры</div>
+      <div class="card-desc">
+        Basic · Phong · Standard · Physical · Toon<br>
+        PBR (roughness/metalness) · CanvasTexture<br>
+        Environment map · PMREMGenerator
+      </div>
+      <br>
+      <span class="tag tag-concept">PBR</span>
+      <span class="tag tag-concept">UV mapping</span>
+      <span class="tag tag-easy">⬤ Базовый</span>
+    </a>
+
+    <a class="card" href="03-geometry/index.html" style="--accent:#44ffcc33">
+      <div class="card-number">УРОК 03</div>
+      <div class="card-title">🌋 Кастомная геометрия</div>
+      <div class="card-desc">
+        BufferGeometry · Float32Array → GPU<br>
+        Terrain из fBm-шума · Нормали вершин<br>
+        CatmullRom кривые · Lathe · Extrude
+      </div>
+      <br>
+      <span class="tag tag-concept">BufferGeometry</span>
+      <span class="tag tag-concept">fBm Noise</span>
+      <span class="tag tag-medium">⬤ Средний</span>
+    </a>
+
+    <a class="card" href="04-shaders/index.html" style="--accent:#ff883344">
+      <div class="card-number">УРОК 04</div>
+      <div class="card-title">✨ Шейдеры GLSL</div>
+      <div class="card-desc">
+        Vertex & Fragment шейдеры · uniform/varying<br>
+        ShaderMaterial · Vertex displacement<br>
+        Fresnel эффект · Голограмма · SDF планета
+      </div>
+      <br>
+      <span class="tag tag-concept">GLSL</span>
+      <span class="tag tag-concept">GPU Pipeline</span>
+      <span class="tag tag-hard">⬤ Сложный</span>
+    </a>
+
+    <a class="card" href="05-particles/index.html" style="--accent:#aa44ff33">
+      <div class="card-number">УРОК 05</div>
+      <div class="card-title">🌌 GPU Частицы</div>
+      <div class="card-desc">
+        THREE.Points · 200k звёзд галактики<br>
+        gl_PointSize · gl_PointCoord · AdditiveBlending<br>
+        Аттрактор Лоренца · THREE.Line
+      </div>
+      <br>
+      <span class="tag tag-concept">Points</span>
+      <span class="tag tag-concept">Additive Blending</span>
+      <span class="tag tag-hard">⬤ Сложный</span>
+    </a>
+
+    <a class="card" href="06-postprocessing/index.html" style="--accent:#44ff8833">
+      <div class="card-number">УРОК 06</div>
+      <div class="card-title">🎬 Post-Processing</div>
+      <div class="card-desc">
+        EffectComposer · RenderTarget pipeline<br>
+        Bloom · Chromatic Aberration · Vignette<br>
+        Film Grain · Glitch · OutputPass
+      </div>
+      <br>
+      <span class="tag tag-concept">EffectComposer</span>
+      <span class="tag tag-concept">RenderTarget</span>
+      <span class="tag tag-hard">⬤ Сложный</span>
+    </a>
+
+    <a class="card" href="07-physics/index.html" style="--accent:#ffcc4433">
+      <div class="card-number">УРОК 07</div>
+      <div class="card-title">⚡ Физика (Rapier WASM)</div>
+      <div class="card-desc">
+        Rapier3D (Rust → WebAssembly) · RigidBody<br>
+        Collider shapes · Restitution · Friction<br>
+        Синхронизация физика ↔ Three.js
+      </div>
+      <br>
+      <span class="tag tag-concept">WebAssembly</span>
+      <span class="tag tag-concept">Physics</span>
+      <span class="tag tag-hard">⬤ Сложный</span>
+    </a>
+
+  </div>
+
+  <footer>
+    Все файлы — статика, запускаются без сервера прямо в браузере<br>
+    Three.js <a href="https://threejs.org/docs/" target="_blank">Документация</a> ·
+    <a href="https://threejs.org/examples/" target="_blank">Примеры</a> ·
+    <a href="https://glsl.app/" target="_blank">GLSL Песочница</a>
+  </footer>
+</body>
+</html>
